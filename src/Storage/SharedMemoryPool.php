@@ -58,7 +58,8 @@ class SharedMemoryPool
         $this->totalSize = \shmop_size($this->shmop);
 
         if (\function_exists('sem_get')) {
-            $this->semId = @\sem_get($this->key, 1, $permissions, 1);
+            $sem = @\sem_get($this->key, 1, $permissions, 1);
+            $this->semId = $sem !== false ? $sem : null;
         }
 
         $this->initOrLoadSegment($chunkSize);
@@ -268,10 +269,15 @@ class SharedMemoryPool
         });
     }
 
-    /** Mark shared memory segment for deletion from the OS. */
+    /** Mark shared memory segment for deletion from the OS and remove semaphore. */
     public function delete(): bool
     {
-        return \shmop_delete($this->shmop);
+        $res = \shmop_delete($this->shmop);
+        if ($this->semId !== null && (\is_resource($this->semId) || $this->semId instanceof \SysvSemaphore)) {
+            @\sem_remove($this->semId);
+            $this->semId = null;
+        }
+        return $res;
     }
 
     private function findFreeChunksInBitmap(string $bitmap, int $count): int
@@ -325,7 +331,7 @@ class SharedMemoryPool
      */
     private function withLock(callable $fn): mixed
     {
-        if ($this->semId !== null && \is_resource($this->semId)) {
+        if ($this->semId !== null && (\is_resource($this->semId) || $this->semId instanceof \SysvSemaphore)) {
             \sem_acquire($this->semId);
             try {
                 return $fn();
