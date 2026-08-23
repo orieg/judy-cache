@@ -163,7 +163,7 @@ foreach ($configs as $cname => $copt) {
 
             $shm = null;
             if (isset($copt['shmThreshold'])) {
-                $shmKey = 0x53480000 + ((int) $seed % 0x0FFF);
+                $shmKey = 0x53000000 + \mt_rand(1, 0x00FFFFFF);
                 $shm = new SharedMemoryPool(key: $shmKey, size: 2 * 1024 * 1024, chunkSize: 64);
                 $shm->clear();
             }
