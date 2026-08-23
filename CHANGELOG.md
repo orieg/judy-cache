@@ -7,6 +7,13 @@ this package uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 While the major version is `0`, a minor bump may carry a breaking change; each
 one is listed under Changed with what to do about it.
 
+## [0.3.1] - 2026-08-23
+
+### Fixed
+
+- **SharedMemoryPool Semaphore Locking & Concurrency on PHP 8+**: Updated `withLock()` to check `$this->semId instanceof \SysvSemaphore || \is_resource($this->semId)`, properly acquiring and releasing System V semaphores on PHP 8.0+ where `sem_get()` returns a `\SysvSemaphore` object. ([#19])
+- **Kernel IPC Semaphore Cleanup**: Updated `SharedMemoryPool::delete()` to explicitly remove the semaphore via `sem_remove()`, preventing IPC resource leaks in the OS kernel. ([#19])
+
 ## [0.3.0] - 2026-08-22
 
 ### Added
