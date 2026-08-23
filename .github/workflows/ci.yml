@@ -225,7 +225,7 @@ jobs:
           path: bench-results.md
 
   ci-gate:
-    name: CI Gate / All Checks Passed
+    name: CI
     if: always()
     needs:
       - detect-changes
