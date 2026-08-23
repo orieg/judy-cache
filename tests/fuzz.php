@@ -26,6 +26,11 @@ use Orieg\JudyCache\JudySimpleCache;
 use Orieg\JudyCache\Storage\SlabArena;
 use Orieg\JudyCache\Storage\SharedMemoryPool;
 
+if (\function_exists('judy_version') && \version_compare(\judy_version(), '2.6.0', '<')) {
+    \fwrite(STDERR, "::error::Runtime dependency floor assertion failed: ext-judy >= 2.6.0 required (found " . \judy_version() . ")\n");
+    exit(1);
+}
+
 /** Trivially-correct PSR-16 model: array of values + array of expiries. */
 class ReferenceCache
 {

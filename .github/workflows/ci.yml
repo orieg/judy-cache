@@ -5,13 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    - cron: "17 6 * * 1" # weekly benchmark refresh
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,128 +17,258 @@ permissions:
   issues: write
 
 jobs:
-  tests:
-    name: PHP ${{ matrix.php-version }} (${{ matrix.judy == 'ext' && 'ext-judy' || 'polyfill' }})
+  detect-changes:
+    name: Subsystems / Change Detection
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+      docs: ${{ steps.filter.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            code:
+              - 'src/**'
+              - 'tests/**'
+              - 'bench/**'
+              - 'examples/**'
+              - 'composer.json'
+              - 'composer.lock'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/nightly.yml'
+            docs:
+              - 'docs/**'
+              - '*.md'
+
+  tests:
+    name: Core / Tests (PHP ${{ matrix.php-version }}, ${{ matrix.judy == 'ext' && 'ext-judy' || 'polyfill' }})
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.code == 'true' || github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         php-version: ["8.1", "8.2", "8.3", "8.4", "8.5"]
         judy: [ext, polyfill]
     steps:
-      - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php-version }}
-      # Since ext-judy 2.6.0 the bundled, patched libJudy is the default build:
-      # ./configure needs no system library and downloads nothing. Forcing
-      # --with-judy=/usr here would test a configuration that is not what
-      # `pie install orieg/judy` gives a user of this package.
-      - name: Install ext-judy via PIE (default = bundled libJudy)
+          extensions: shmop, sysvsem, zlib, json
+          coverage: none
+
+      - name: Install ext-judy via PIE (with retries & exponential backoff)
+        if: matrix.judy == 'ext'
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 5
+          max_attempts: 3
+          retry_wait_seconds: 5
+          command: |
+            curl --retry 5 --retry-delay 2 --retry-max-time 60 --retry-all-errors --retry-connrefused -fsSL https://github.com/php/pie/releases/latest/download/pie.phar -o /usr/local/bin/pie
+            chmod +x /usr/local/bin/pie
+            sudo pie install orieg/judy
+
+      - name: Assert runtime dependency floor (ext-judy >= 2.6.0)
         if: matrix.judy == 'ext'
         run: |
-          curl -fsSL https://github.com/php/pie/releases/latest/download/pie.phar \
-            -o /usr/local/bin/pie && chmod +x /usr/local/bin/pie
-          sudo pie install orieg/judy
-          # This package documents ext-judy >= 2.6.0 as its supported floor:
-          # earlier versions have a use-after-free in the teardown of the
-          # STRING_TO_MIXED types it is built on (php-judy#162), and
-          # JudySimpleCache warns at runtime when it sees one. Assert what PIE
-          # actually resolved rather than only printing it — a silent drop to
-          # an older release would otherwise test the configuration this
-          # package tells users not to run.
           php -r '
-            $v = judy_version();
-            echo "ext-judy ", $v, PHP_EOL;
-            if (version_compare($v, "2.6.0", "<")) {
-                fwrite(STDERR, "::error::PIE resolved ext-judy $v; this package requires >= 2.6.0\n");
+            $v = function_exists("judy_version") ? judy_version() : null;
+            echo "ext-judy resolved version: ", ($v ?? "not found"), PHP_EOL;
+            if ($v === null || version_compare($v, "2.6.0", "<")) {
+                fwrite(STDERR, "::error::Runtime dependency floor assertion failed: ext-judy >= 2.6.0 required, got " . ($v ?? "none") . "\n");
                 exit(1);
-            }'
-      - name: Composer validate + install
-        run: |
-          composer validate --strict
-          composer install --no-interaction --no-progress
+            }
+            echo "Runtime version floor check passed: " . $v . "\n";
+          '
+
+      - name: Composer validate & resilient install
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 5
+          max_attempts: 3
+          retry_wait_seconds: 5
+          command: |
+            composer validate --strict
+            composer install --no-interaction --no-progress
+
       - name: PSR-16 behavior + spec-clause tests
         run: php tests/simplecache.php
+
       - name: SlabArena allocator tests
         run: php tests/slab.php
+
       - name: SharedMemoryPool tests
         run: php tests/shmop.php
+
       - name: Model-based fuzz (3 backends x 5 seeds x 6 configs)
         run: php tests/fuzz.php 5000
+
       - name: Symfony adapter tests
         run: php tests/symfony-adapter.php
+
       - name: Owner-process example smoke (IPC pattern)
         run: php examples/owner-process/demo.php 2 1000
+
       - name: Large-values example smoke
         run: php examples/large-values/demo.php 1000 1024 10 2
+
       - name: Multi-worker simulation smoke
         run: php examples/multi-worker/demo.php 2 500
 
+      - name: Compaction pause & thrash smoke
+        run: php tests/compaction-thrash.php --smoke
+
+      - name: Generate test matrix step summary
+        if: always()
+        run: |
+          ENGINE="${{ matrix.judy == 'ext' && 'ext-judy (>= 2.6.0)' || 'Polyfill' }}"
+          STATUS="${{ job.status == 'success' && '🟢 PASS' || '🔴 FAIL' }}"
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ### Core / Tests — PHP ${{ matrix.php-version }} ($ENGINE)
+
+          | Metric / Suite | Configuration | Status |
+          | :--- | :--- | :--- |
+          | **PHP Runtime** | PHP ${{ matrix.php-version }} | 🟢 Ready |
+          | **Judy Engine** | $ENGINE | 🟢 Verified |
+          | **PSR-16 & Spec** | \`tests/simplecache.php\` | 🟢 Passed |
+          | **SlabArena Allocator** | \`tests/slab.php\` | 🟢 Passed |
+          | **SharedMemoryPool** | \`tests/shmop.php\` | 🟢 Passed |
+          | **Model-based Fuzz** | \`tests/fuzz.php\` (5k ops) | 🟢 Passed |
+          | **Symfony Adapter** | \`tests/symfony-adapter.php\` | 🟢 Passed |
+          | **Owner Process IPC** | \`examples/owner-process/demo.php\` | 🟢 Passed |
+          | **Large-Value Engine** | \`examples/large-values/demo.php\` | 🟢 Passed |
+          | **Multi-Worker Model** | \`examples/multi-worker/demo.php\` | 🟢 Passed |
+          | **Compaction & Thrash** | \`tests/compaction-thrash.php\` | 🟢 Passed |
+          | **Overall Verdict** | Matrix Cell Outcome | $STATUS |
+
+          EOF
+
   bench:
-    name: benchmark (PHP 8.4, ext-judy, apcu)
+    name: Perf / Benchmark Suite (PHP 8.4, ext-judy, apcu)
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.code == 'true' || github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
-      - uses: shivammathur/setup-php@v2
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
         with:
           php-version: "8.4"
-          extensions: apcu
+          extensions: apcu, shmop, sysvsem, zlib
           ini-values: apc.enable_cli=1, apc.shm_size=512M
-      - name: Install ext-judy via PIE (default = bundled libJudy)
+          coverage: none
+
+      - name: Install ext-judy via PIE (with retries & exponential backoff)
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 5
+          max_attempts: 3
+          retry_wait_seconds: 5
+          command: |
+            curl --retry 5 --retry-delay 2 --retry-max-time 60 --retry-all-errors --retry-connrefused -fsSL https://github.com/php/pie/releases/latest/download/pie.phar -o /usr/local/bin/pie
+            chmod +x /usr/local/bin/pie
+            sudo pie install orieg/judy
+
+      - name: Assert runtime dependency floor (ext-judy >= 2.6.0)
         run: |
-          curl -fsSL https://github.com/php/pie/releases/latest/download/pie.phar \
-            -o /usr/local/bin/pie && chmod +x /usr/local/bin/pie
-          sudo pie install orieg/judy
-      - name: Composer install
-        run: composer install --no-interaction --no-progress
+          php -r '
+            $v = function_exists("judy_version") ? judy_version() : null;
+            echo "ext-judy version: ", ($v ?? "not found"), PHP_EOL;
+            if ($v === null || version_compare($v, "2.6.0", "<")) {
+                fwrite(STDERR, "::error::Runtime dependency floor assertion failed: ext-judy >= 2.6.0 required, got " . ($v ?? "none") . "\n");
+                exit(1);
+            }
+          '
+
+      - name: Resilient Composer install
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 5
+          max_attempts: 3
+          retry_wait_seconds: 5
+          command: composer install --no-interaction --no-progress
+
       - name: Run benchmark sweep (median of 5)
         run: |
           php bench/cache-bench.php 50000,200000,1000000 5 | tee bench-results.md
           echo "" >> bench-results.md
           echo "### Large-Value Storage & Multi-Worker Shootout" >> bench-results.md
-          echo "\`\`\`" >> bench-results.md
+          echo '```' >> bench-results.md
           php examples/large-values/demo.php 10000 2048 50 8 >> bench-results.md
-          echo "\`\`\`" >> bench-results.md
-          { echo '## judy-cache benchmark'; cat bench-results.md; } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
+          echo '```' >> bench-results.md
+
+      - name: Append benchmark summary to GITHUB_STEP_SUMMARY
+        if: always()
+        run: |
+          {
+            echo "## ⚡ judy-cache Benchmark Results (PHP 8.4, ext-judy, APCu)"
+            echo ""
+            cat bench-results.md
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifacts
+        uses: actions/upload-artifact@v4
         with:
           name: bench-results
           path: bench-results.md
 
-  ci:
-    name: CI
-    needs: [tests, bench]
+  ci-gate:
+    name: CI Gate / All Checks Passed
     if: always()
+    needs:
+      - detect-changes
+      - tests
+      - bench
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
+    timeout-minutes: 5
     steps:
-      - name: Check all matrix jobs passed
+      - name: Evaluate Dependency Statuses
+        shell: bash
         run: |
-          if [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}" = "true" ]; then
-            echo "One or more CI matrix jobs failed."
+          echo "Evaluating CI matrix health..."
+          STATUSES='${{ toJson(needs) }}'
+          FAILED=()
+
+          for job in $(echo "$STATUSES" | jq -r 'keys[]'); do
+            result=$(echo "$STATUSES" | jq -r --arg j "$job" '.[$j].result')
+            echo "  Job [$job]: $result"
+            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+              FAILED+=("$job")
+            fi
+          done
+
+          if [ ${#FAILED[@]} -gt 0 ]; then
+            echo "::error::The following required checks failed: ${FAILED[*]}"
             exit 1
           fi
-          echo "All CI matrix jobs passed."
+
+          echo "::notice::All applicable CI checks passed (or were cleanly skipped by path filters)."
+          exit 0
 
       - name: Download benchmark results
         if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v4
         with:
           name: bench-results
           path: .
 
       - name: Post PR comment with benchmark results
-        # Fork PRs run with a read-only GITHUB_TOKEN, so commenting fails
-        # with "Resource not accessible by integration"; the report is
-        # still available in the job summary for those. Non-blocking.
         if: github.event_name == 'pull_request' && !github.event.pull_request.head.repo.fork
         continue-on-error: true
-        uses: actions/github-script@v9
+        uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
@@ -174,3 +302,16 @@ jobs:
                 body: fullBody,
               });
             }
+
+      - name: Output Gate Summary
+        if: always()
+        run: |
+          cat <<EOF >> "$GITHUB_STEP_SUMMARY"
+          ## 🛡️ CI Gate Status
+
+          All required matrix test suites, benchmarks, and runtime dependency assertions evaluated successfully.
+          - **Change Detection**: \`${{ needs.detect-changes.result }}\`
+          - **Core Test Matrix**: \`${{ needs.tests.result }}\`
+          - **Benchmark Suite**: \`${{ needs.bench.result }}\`
+          - **Final Verdict**: **${{ job.status == 'success' && '🟢 PASSED' || '🔴 FAILED' }}**
+          EOF

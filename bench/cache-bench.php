@@ -177,6 +177,11 @@ function med(array $xs): float
 echo "judy-cache benchmark — keys user.<uid>.item.<i>, $runs runs per cell, median [min..max]\n";
 echo "PHP " . PHP_VERSION . ", ext-judy " . (extension_loaded('judy') ? judy_version() : 'ABSENT (polyfill)') . ", apcu " . (extension_loaded('apcu') ? 'yes' : 'no') . "\n";
 
+if (extension_loaded('judy') && version_compare(judy_version(), '2.6.0', '<')) {
+    fwrite(STDERR, "::error::Runtime dependency floor assertion failed: ext-judy >= 2.6.0 required (found " . judy_version() . ")\n");
+    exit(1);
+}
+
 $childExts = [];
 
 foreach ($sizes as $size) {

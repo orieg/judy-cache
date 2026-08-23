@@ -18,6 +18,11 @@ if (!\class_exists(\Symfony\Component\Cache\Adapter\Psr16Adapter::class)) {
 use Orieg\JudyCache\JudyAdapter;
 use Orieg\JudyCache\JudySimpleCache;
 
+if (\function_exists('judy_version') && \version_compare(\judy_version(), '2.6.0', '<')) {
+    \fwrite(STDERR, "::error::Runtime dependency floor assertion failed: ext-judy >= 2.6.0 required (found " . \judy_version() . ")\n");
+    exit(1);
+}
+
 $failures = 0;
 function check(string $label, mixed $expected, mixed $actual): void
 {
