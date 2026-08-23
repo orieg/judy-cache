@@ -434,12 +434,13 @@ class JudySimpleCache implements CacheInterface, \Countable
             return $n;
         }
         $deleted = 0;
-        for ($key = $this->values->first($prefix);
-             $key !== null && \str_starts_with((string) $key, $prefix);
-             $key = $this->values->searchNext($key)) {
+        $key = $this->values->first($prefix);
+        while ($key !== null && \str_starts_with((string) $key, $prefix)) {
+            $next = $this->values->searchNext($key);
             $this->releaseValue((string) $key);
             unset($this->values[$key]);
             $deleted++;
+            $key = $next;
         }
         return $deleted;
     }
