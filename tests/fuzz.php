@@ -255,4 +255,5 @@ foreach ($configs as $cname => $copt) {
     }
 }
 
-echo "fuzz: $total ops across " . \count($seeds) . " seeds x " . \count($backends) . " backends x " . \count($configs) . " configs, no divergence (backend: ", \judy_version(), ")\n";
+$extVer = \function_exists('judy_version') ? \judy_version() : 'Polyfill';
+echo "fuzz: $total ops across " . \count($seeds) . " seeds x " . \count($backends) . " backends x " . \count($configs) . " configs, no divergence (backend: $extVer)\n";

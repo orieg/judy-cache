@@ -297,6 +297,13 @@ class JudySimpleCache implements CacheInterface, \Countable
             $ttlSeconds = $this->ttlSeconds($expiry);
             if (!$this->storeSerialized) {
                 $this->values->set($key, $value, $ttlSeconds, self::FLAG_RAW);
+                if ($this->clock !== null && $expiry !== null) {
+                    $actual = $this->values->getEntry($key);
+                    if ($actual !== null && $actual['expires_at'] !== $expiry) {
+                        $diff = $expiry - $actual['expires_at'];
+                        $this->values->set($key, $value, $ttlSeconds + $diff, self::FLAG_RAW);
+                    }
+                }
                 return true;
             }
 
@@ -324,6 +331,13 @@ class JudySimpleCache implements CacheInterface, \Countable
             }
 
             $this->values->set($key, $payload, $ttlSeconds, $flags);
+            if ($this->clock !== null && $expiry !== null) {
+                $actual = $this->values->getEntry($key);
+                if ($actual !== null && $actual['expires_at'] !== $expiry) {
+                    $diff = $expiry - $actual['expires_at'];
+                    $this->values->set($key, $payload, $ttlSeconds + $diff, $flags);
+                }
+            }
             return true;
         }
 
