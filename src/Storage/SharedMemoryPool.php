@@ -269,10 +269,15 @@ class SharedMemoryPool
         });
     }
 
-    /** Mark shared memory segment for deletion from the OS. */
+    /** Mark shared memory segment for deletion from the OS and remove semaphore. */
     public function delete(): bool
     {
-        return \shmop_delete($this->shmop);
+        $res = \shmop_delete($this->shmop);
+        if ($this->semId !== null && (\is_resource($this->semId) || $this->semId instanceof \SysvSemaphore)) {
+            @\sem_remove($this->semId);
+            $this->semId = null;
+        }
+        return $res;
     }
 
     private function findFreeChunksInBitmap(string $bitmap, int $count): int
