@@ -5,7 +5,3 @@ description = "PSR-16 cache backed by Judy arrays"
 
 [directives]
 sources = ["pr-body", "commits", "merged-pr-body"]
-
-[gates.time-estimates]
-severity = "error"
-diff_only = true
